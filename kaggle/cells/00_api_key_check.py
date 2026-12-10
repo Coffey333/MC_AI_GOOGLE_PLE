@@ -6,7 +6,7 @@
 #
 # PRE-REGISTERED PREDICTIONS:
 #   K1  the secret GEMINI_API_KEY is found (switched on for this notebook)
-#   K2  the key looks like a Google API key (starts "AIza", 39 characters)
+#   K2  the key looks like a Google API key ("AIza..." 39 chars, or the newer "AQ." format)
 #   K3  Google's model list answers HTTP 200 and includes gemma-4-26b-a4b-it
 #   K4  one tiny chat call to gemma-4-26b-a4b-it answers HTTP 200
 # =====================================================================
@@ -52,8 +52,9 @@ if not key:
 else:
     if not found["GEMINI_API_KEY"]:
         print("  using the key found under another label; rename that secret to GEMINI_API_KEY")
-    print("[%s] K2 looks like a Google API key  (starts AIza: %s, length %d)" % (
-        "PASS" if key.startswith("AIza") and len(key) == 39 else "WARN", key.startswith("AIza"), len(key)))
+    shape = "AIza" if key.startswith("AIza") and len(key) == 39 else "AQ." if key.startswith("AQ.") else "unknown"
+    print("[%s] K2 looks like a Google API key  (format %s, length %d)" % (
+        "PASS" if shape != "unknown" else "WARN", shape, len(key)))
     t0 = time.time()
     st, out = http("GET", BASE + "/models?pageSize=1000", key)
     names = [m.get("name", "") for m in out.get("models", [])] if isinstance(out, dict) else []
