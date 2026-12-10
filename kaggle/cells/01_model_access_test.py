@@ -271,4 +271,5 @@ for e in errs[:8]:
     print("  error:", e)
 print("passed %d of %d checks -> %s" % (sum(RESULTS["checks"].values()), len(RESULTS["checks"]), OUT))
 print(json.dumps({k: RESULTS[k] for k in ("model", "tools_nonstream", "tools_stream", "image", "math")}, indent=1)[:4000])
+print("flash ids:", ", ".join(sorted(m for m in models if "flash" in m.lower())) or "none listed")
 print("LAST LINE OF MODEL ACCESS TEST")
