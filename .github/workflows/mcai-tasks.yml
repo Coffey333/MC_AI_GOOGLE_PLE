@@ -11,8 +11,11 @@ on:
       tasks:
         description: "comma-separated dev task ids, or checks"
         default: checks
+      engine:
+        description: "v4 (our new MC AI) or architectural (Mark's Architectural package, evidence_fusion)"
+        default: v4
       package_run:
-        description: "mcai-native run folder in MC-AI_BRAIN7/mcai_ple/runs holding the rebuilt package"
+        description: "for engine=architectural: mcai-native run folder in MC-AI_BRAIN7/mcai_ple/runs holding the package"
         default: 48735366066-1
 
 permissions:
@@ -28,15 +31,16 @@ jobs:
     env:
       TASKS: ${{ inputs.tasks }}
       PACKAGE_RUN: ${{ inputs.package_run }}
+      ENGINE: ${{ inputs.engine }}
     steps:
-      - name: Install Python 3.13.18 (Kaggle's standalone build) and the libraries
+      - name: Install Python 3.13.16 and the library versions on Mark's Kaggle (Cell 0, Dec 11) and the libraries
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           export PATH="$HOME/.local/bin:$PATH"
-          uv venv -q --python 3.13.18 "$RUNNER_TEMP/venv"
+          uv venv -q --python 3.13.16 "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" numpy==2.2.6 scipy==1.15.3 sympy mpmath PyMuPDF==1.26.7 \
-            openpyxl==3.1.5 defusedxml==0.7.1 ezdxf==1.4.4 ifcopenshell==0.8.5 plyfile==1.1.2 websockets==15.0.1 packaging huggingface_hub
+          uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" numpy==2.1.3 scipy==1.16.3 sympy==1.14.0 mpmath==1.3.0 PyMuPDF==1.26.7 \
+            openpyxl==3.1.5 defusedxml==0.7.1 lxml==6.1.3 ezdxf==1.4.4 ifcopenshell==0.8.5 plyfile==1.1.2 websockets==15.0.1 packaging huggingface_hub
 
       - name: Fetch the rebuilt MC AI package from the private repository
         env:
@@ -45,6 +49,7 @@ jobs:
           case "$PACKAGE_RUN" in */*|*..*) echo "package_run must be a folder name"; exit 1;; esac
           git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/brain7"
           mkdir -p "$RUNNER_TEMP/pkg"
+          [ "$ENGINE" = "v4" ] && exit 0
           tar -xzf "$RUNNER_TEMP/brain7/mcai_ple/runs/$PACKAGE_RUN/work.tar.gz" -C "$RUNNER_TEMP/pkg"
           ls "$RUNNER_TEMP/pkg/work/mcai_ple_architecture/mcai_core" | wc -l
 
@@ -72,8 +77,12 @@ jobs:
       - name: MC AI reads every file (public log = counts only)
         run: |
           rc=0
-          python "$RUNNER_TEMP/brain7/mcai_ple/try_real_tasks.py" "$RUNNER_TEMP/pkg/work/mcai_ple_architecture" \
-            "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+          if [ "$ENGINE" = "v4" ]; then
+            python "$RUNNER_TEMP/brain7/mcai_ple/v4/try_tasks_v4.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+          else
+            python "$RUNNER_TEMP/brain7/mcai_ple/try_real_tasks.py" "$RUNNER_TEMP/pkg/work/mcai_ple_architecture" \
+              "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+          fi
           echo "RC=$rc" >> "$GITHUB_ENV"
 
       - name: Save the full results privately
@@ -81,7 +90,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
         run: |
-          DEST="mcai_ple/real_runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          DEST="mcai_ple/real_runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${ENGINE}"
           for attempt in 1 2 3 4 5; do
             rm -rf "$RUNNER_TEMP/push"
             git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/push" || { sleep 5; continue; }
