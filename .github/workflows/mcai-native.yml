@@ -1,0 +1,76 @@
+# Runs one of Mark's MC AI notebooks (kept in the PRIVATE repository MC-AI_BRAIN7) cell by cell on a GitHub
+# machine, the way Kaggle's Run All does. CPU only; the notebooks make no model calls.
+# This repository is public, so this log shows only one line per cell (index, seconds, STATUS line or error).
+# The full cell output and the rebuilt package go to MC-AI_BRAIN7:mcai_ple/runs/<run id>/.
+name: mcai-native
+
+on:
+  workflow_dispatch:
+    inputs:
+      notebook:
+        description: "notebook file in MC-AI_BRAIN7/mcai_ple/notebooks"
+        default: architectural_126cells.ipynb
+      last_cell:
+        description: "last cell index to run (blank = all)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      NOTEBOOK: ${{ inputs.notebook }}
+      LAST_CELL: ${{ inputs.last_cell }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the notebooks' libraries (versions from the notebook's own preflight)
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q numpy==2.2.6 scipy==1.15.3 sympy mpmath PyMuPDF==1.26.7 openpyxl==3.1.5 \
+            defusedxml==0.7.1 ezdxf==1.4.4 ifcopenshell==0.8.5 plyfile==1.1.2 websockets==15.0.1 packaging
+          python -c "import numpy,scipy,sympy,fitz,openpyxl,ezdxf,ifcopenshell,plyfile,websockets; print('libraries ok')"
+
+      - name: Fetch the notebook from the private repository
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          case "$NOTEBOOK" in */*|*..*) echo "notebook must be a file name"; exit 1;; esac
+          git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/brain7"
+          test -f "$RUNNER_TEMP/brain7/mcai_ple/notebooks/$NOTEBOOK"
+
+      - name: Run the notebook (public log = one line per cell)
+        run: |
+          rc=0
+          python "$RUNNER_TEMP/brain7/mcai_ple/run_notebook.py" "$RUNNER_TEMP/brain7/mcai_ple/notebooks/$NOTEBOOK" \
+            "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" ${LAST_CELL:+"$LAST_CELL"} || rc=$?
+          echo "RC=$rc" >> "$GITHUB_ENV"
+
+      - name: Save the full output and the rebuilt package privately
+        if: always()
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          DEST="mcai_ple/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$RUNNER_TEMP/save"
+          cp -r "$RUNNER_TEMP/out/." "$RUNNER_TEMP/save/" 2>/dev/null || true
+          if [ -d "$RUNNER_TEMP/work" ]; then
+            find "$RUNNER_TEMP/work" -type f -size +40M > "$RUNNER_TEMP/save/skipped_large_files.txt"
+            tar -czf "$RUNNER_TEMP/save/work.tar.gz" --exclude-from="$RUNNER_TEMP/save/skipped_large_files.txt" -C "$RUNNER_TEMP" work
+          fi
+          for attempt in 1 2 3 4 5; do
+            rm -rf "$RUNNER_TEMP/push"
+            git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/push" || { sleep 5; continue; }
+            cd "$RUNNER_TEMP/push"
+            git config user.name ple-runner; git config user.email ple-runner@users.noreply.github.com
+            mkdir -p "$DEST" && cp -r "$RUNNER_TEMP/save/." "$DEST/"
+            git add "$DEST" && git commit -q -m "mcai_ple: run ${GITHUB_RUN_ID} of ${NOTEBOOK}" || true
+            if git push -q origin HEAD:main; then echo "saved privately to MC-AI_BRAIN7:$DEST"; break; fi
+            cd "$RUNNER_TEMP"; sleep $((attempt * 5))
+          done
+          exit "${RC:-0}"
