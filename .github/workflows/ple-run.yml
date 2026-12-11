@@ -4,9 +4,9 @@
 # Task content (instructions, files, model messages) goes only to the private results repository.
 #
 # Secrets (Settings > Secrets and variables > Actions):
-#   HF_TOKEN        Hugging Face read token of the account granted access to the PLE dataset
-#   GEMINI_API_KEY  Google AI Studio key, for entries whose model_api is gemini/<model>
-#   RESULTS_TOKEN   GitHub token with Contents read/write on the private results repository
+#   HF_TOKEN or HF_API_KEY        Hugging Face read token of the account granted access to the PLE dataset
+#   GEMINI_API_KEY                Google AI Studio key, for entries whose model_api is gemini/<model>
+#   RESULTS_TOKEN or GH_API_KEY   GitHub token with Contents read/write on the private results repository
 name: ple-run
 
 on:
@@ -107,8 +107,8 @@ jobs:
       - name: Write the model key file (outside the entry)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
         run: |
           umask 077
           : > "$RUNNER_TEMP/local.env"
@@ -120,7 +120,7 @@ jobs:
 
       - name: Run (output kept off the public log)
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
         run: |
           cd "$RUNNER_TEMP/kit"
           OUT="$RUNNER_TEMP/out/$TASK"
@@ -151,7 +151,7 @@ jobs:
       - name: Save full results privately
         if: always()
         env:
-          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN }}
+          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
         run: |
           SAFE_LABEL="$(printf '%s' "$LABEL" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)"
           bash .github/scripts/save_results.sh "$RUNNER_TEMP/out/$TASK" "$RUNNER_TEMP/out/$TASK/summary.json" "${SAFE_LABEL:-run}/${TASK}"
