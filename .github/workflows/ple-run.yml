@@ -127,20 +127,22 @@ jobs:
           mkdir -p "$OUT"
           start=$(date +%s)
           if [ "$MODE" = "check" ]; then
-            timeout --signal=INT 3600 uv run python -m kit check "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" > "$OUT/kit_check.log" 2>&1
-            rc=$?
+            rc=0
+            timeout --signal=INT 3600 uv run python -m kit check "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" > "$OUT/kit_check.log" 2>&1 || rc=$?
             echo "kit check exit code $rc"
             echo "stages: $(grep -oE '^\[(PASS|FAIL|SKIP|WARN)\] [A-Za-z0-9_-]+' "$OUT/kit_check.log" | tr '\n' ' ')"
             echo "verdict: $(grep -E '\(logs in ' "$OUT/kit_check.log" | tail -n 1 | sed 's/ (logs in .*//' | cut -c1-300)"
           else
+            if [ -z "$HF_TOKEN" ]; then echo "HF_TOKEN secret is missing: the gated task set cannot be downloaded"; exit 1; fi
+            rc=0
             timeout --signal=INT 20400 uv run python eval/run.py "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" \
-              --tasks "$TASK" --trials 1 --no-export --out "$OUT/run" > "$OUT/eval.log" 2>&1
-            rc=$?
+              --tasks "$TASK" --trials 1 --no-export --out "$OUT/run" > "$OUT/eval.log" 2>&1 || rc=$?
             echo "eval exit code $rc"
             if [ "$rc" != 0 ]; then grep -E 'HF_TOKEN|huggingface_hub|TasksError|Docker|docker daemon|model proxy|API key' "$OUT/eval.log" | tail -n 3 | cut -c1-200; fi
           fi
           echo "minutes: $(( ($(date +%s) - start) / 60 ))"
           echo "RC=$rc" >> "$GITHUB_ENV"
+          exit "$rc"
 
       - name: Public summary (scores only)
         if: always()
