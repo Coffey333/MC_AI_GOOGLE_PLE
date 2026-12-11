@@ -1,0 +1,12 @@
+# Copyright 2026 Google LLC (sample harness from google-research/ple @ 5cf736f, Apache-2.0).
+# Changed for MC AI PLE: name, model_api and env only. This entry is the plain baseline for our
+# ablations (no MC AI). A gemini/ model_api runs locally only and is never submitted.
+name: baseline-custom-openai
+model_api: gemini/gemma-4-26b-a4b-it
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+# Gemma 4 26B has a 262,144-token window: compact at 200,000, which leaves room for the 32,000-token reply.
+env:
+  COMPACT_AT_TOKENS: "200000"
