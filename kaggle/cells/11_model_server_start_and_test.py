@@ -1,5 +1,5 @@
 # =====================================================================
-# MC AI PLE | CELL S2: START THE MODEL SERVER AND TEST IT
+# MC AI PLE | CELL S2: START THE MODEL SERVER AND TEST IT  (v1.1)
 # Run after S1 in the same GPU session (it uses S1's paths and helpers).
 # Starts llama-server on 127.0.0.1:8090 serving Gemma 4 26B A4B under the
 # name "gemma-4-26b" (OpenAI Chat Completions), leaves it running, and
@@ -10,13 +10,20 @@
 #   total context 262144 / 131072 / 65536 / 32768 tokens, shared by
 #   2 / 2 / 2 / 1 parallel slots (--kv-unified lets one slot use it all).
 #
-# PRE-REGISTERED PREDICTIONS (written before the first run):
+# v1.1 (Dec 11) replaces v1.0, which reported "layers ?" for every start
+# and so treated working servers as failures. v1.1 confirms each start by
+# (a) the log line, (b) GPU memory in use while the server is up, and
+# (c) the server's own /props; and prints the log lines about GPU/errors.
+#
+# PRE-REGISTERED PREDICTIONS (P1-P10 written Dec 10; P3/P4 revised Dec 11
+# after the AI Studio run showed Gemma creates the folder first):
 #   P1  the server starts with all layers on the GPUs and the vision
 #       projector loaded, at 262144 total context
 #   P2  a plain chat call answers
-#   P3  a non-streamed call returns a write_file tool call with JSON
-#       arguments containing "path" and "content"
-#   P4  a streamed call returns the same tool call, assembled from deltas
+#   P3  in a tool loop of at most 3 turns (tool results fed back), the
+#       model writes notes/beam.txt with the text "span = 6.0 m"
+#   P4  a streamed call returns a valid tool call (known tool name, JSON
+#       arguments), assembled from deltas
 #   P5  the model reads the text in a generated PNG (B-12, 6.0, W12x26)
 #   P6  ~30k-token prompt: planted fact found; prefill >= 400 tokens/s
 #   P7  ~100k-token prompt: planted fact found; the first streamed byte
@@ -43,6 +50,8 @@ def check2(name, ok, detail=""):
 
 
 def stop_server():
+    """Stops our server and any llama-server left from earlier cells; moves to a free port if 8090 stays busy."""
+    global PORT, URL
     p = SERVER["proc"]
     if p is not None:
         p.terminate()
@@ -50,12 +59,17 @@ def stop_server():
             p.wait(timeout=60)
         except Exception:
             p.kill()
-    run(["pkill", "-f", "^" + SERVER_BIN])  # only processes started as this binary
-    time.sleep(3)
+    run(["pkill", "-f", "llama-b11749/llama-server"])
     SERVER["proc"] = None
-    if port_answers():
-        run(["fuser", "-k", "%d/tcp" % PORT])  # something else still holds the port
-        time.sleep(3)
+    for _ in range(10):
+        if not port_answers():
+            return
+        time.sleep(2)
+    for port in range(8091, 8100):  # 8090 is still answering: some other process holds it
+        PORT, URL = port, "http://127.0.0.1:%d" % port
+        if not port_answers():
+            print("  port 8090 is held by another process; using %d" % port)
+            return
 
 
 def port_answers():
@@ -86,12 +100,24 @@ def start_server(ctx, slots, vision=True, wait_s=1200):
         except Exception:
             pass
         time.sleep(3)
+    load_s = round(time.time() - t0)
+    up = p.poll() is None and port_answers()
+    vram = sum(x[3] for x in gpus()) if up else 0
+    props = {}
+    if up:
+        try:
+            props = json.loads(urllib.request.urlopen(URL + "/props", timeout=30).read())
+        except Exception:
+            pass
     log = open(log_path, errors="replace").read()
     m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", log)
-    res = dict(ctx=ctx, slots=slots, vision=bool(vision and MMPROJ_PATH), up=p.poll() is None,
-               layers="%s/%s" % m[-1] if m else "?", all_on_gpu=bool(m) and int(m[-1][0]) >= int(m[-1][1]),
-               load_s=round(time.time() - t0), log=log_path)
-    if res["up"]:
+    ours = os.path.basename(MODEL_PATH) in json.dumps(props)
+    res = dict(ctx=ctx, slots=slots, vision=bool(vision and MMPROJ_PATH), up=up, load_s=load_s, log=log_path,
+               layers="%s/%s" % m[-1] if m else "?", vram_mib=vram, props_model_ok=ours,
+               all_on_gpu=up and ((bool(m) and int(m[-1][0]) >= int(m[-1][1])) or vram >= 15500),
+               key_lines=[l[:160] for l in log.splitlines() if re.search(
+                   r"offload|CUDA\d|model buffer|KV|n_ctx|mmproj|clip|error|fail|out of memory", l, re.I)][-14:])
+    if up:
         SERVER["proc"] = p
     else:
         res["tail"] = log.splitlines()[-8:]
@@ -163,6 +189,11 @@ def jargs(s):
         return None
 
 
+def visible(msg):
+    """Answer text with any <thought>...</thought> block removed (AI Studio's Gemma puts thinking there)."""
+    return re.sub(r"<thought>.*?(</thought>|$)", "", (msg or {}).get("content") or "", flags=re.S).strip()
+
+
 def n_tokens(text):
     return len(post("/tokenize", {"content": text}).get("tokens", []))
 
@@ -210,10 +241,11 @@ SRV = None
 for ctx, slots in LADDER:
     for vision in ((True, False) if MMPROJ_PATH else (False,)):
         res = start_server(ctx, slots, vision)
-        print("  start ctx %d x %d slots, vision %s: %s, layers %s, %d s" % (
-            ctx, slots, res["vision"], "up" if res["up"] else "FAILED", res["layers"], res["load_s"]))
-        if not res["up"]:
-            print("\n".join("      " + l[:150] for l in res.get("tail", [])))
+        print("  start ctx %d x %d slots, vision %s: %s, layers %s, GPU memory %d MiB, /props model %s, %d s" % (
+            ctx, slots, res["vision"], "up" if res["up"] else "FAILED", res["layers"], res["vram_mib"],
+            "ours" if res["props_model_ok"] else "?", res["load_s"]))
+        if not res["all_on_gpu"]:
+            print("\n".join("      " + l for l in (res.get("tail") or res["key_lines"])))
         if res["up"] and res["all_on_gpu"]:
             SRV = res
             break
@@ -221,6 +253,9 @@ for ctx, slots in LADDER:
     if SRV:
         break
 S2["server"] = SRV
+if SRV:
+    print("  log lines about GPU/memory for the chosen setting:")
+    print("\n".join("      " + l for l in SRV["key_lines"]))
 S2["vram_mib_loaded"] = [x[3] for x in gpus()]
 check2("P1 server up, all layers on GPU, vision, 262144 context",
        bool(SRV) and SRV["vision"] and SRV["ctx"] == 262144,
@@ -232,26 +267,42 @@ if SRV:
 
     r = chat("plain", {"messages": [{"role": "user", "content": "Reply with the single word OK."}], "max_tokens": 300})
     msg = r["choices"][0]["message"] if r else {}
-    S2["plain"] = {"reply": (msg.get("content") or "")[:200], "reasoning_chars": len(msg.get("reasoning_content") or "")}
-    check2("P2 plain chat answers", bool(msg.get("content")), repr((msg.get("content") or "")[:40]))
+    S2["plain"] = {"reply": visible(msg)[:200], "reasoning_chars": len(msg.get("reasoning_content") or ""),
+                   "thought_in_content": "<thought>" in (msg.get("content") or "")}
+    check2("P2 plain chat answers", bool(visible(msg)), repr(visible(msg)[:40]))
 
-    r = chat("tools_nonstream", {"messages": TOOL_MSG, "tools": TOOLS, "max_tokens": 800})
-    tc = (r["choices"][0]["message"].get("tool_calls") or []) if r else []
-    a = jargs(tc[0]["function"]["arguments"]) if tc else None
-    check2("P3 non-streamed tool call", bool(tc) and tc[0]["function"]["name"] == "write_file" and bool(a)
-           and {"path", "content"} <= set(a), json.dumps(a)[:100] if a else "no parseable tool call")
+    msgs, wrote, trail = list(TOOL_MSG), False, []
+    for turn in range(3):
+        r = chat("tools_turn_%d" % turn, {"messages": msgs, "tools": TOOLS, "max_tokens": 800})
+        m_ = r["choices"][0]["message"] if r else {}
+        tcs = m_.get("tool_calls") or []
+        if not tcs:
+            break
+        msgs.append({"role": "assistant", "content": m_.get("content") or "", "tool_calls": tcs})
+        for tc in tcs:
+            a = jargs(tc["function"]["arguments"]) or {}
+            trail.append("%s %s" % (tc["function"]["name"], json.dumps(a)[:60]))
+            if (tc["function"]["name"] == "write_file" and str(a.get("path", "")).endswith("notes/beam.txt")
+                    and "span = 6.0 m" in str(a.get("content", ""))):
+                wrote = True
+            msgs.append({"role": "tool", "tool_call_id": tc.get("id", "t%d" % turn), "content": "ok"})
+        if wrote:
+            break
+    S2["tool_loop"] = trail
+    check2("P3 tool loop writes notes/beam.txt", wrote, " -> ".join(trail)[:150] or "no tool call")
 
     s = chat_stream("tools_stream", {"messages": TOOL_MSG, "tools": TOOLS, "max_tokens": 800})
     sc = s["calls"] if s else []
     sa = jargs(sc[0]["args"]) if sc else None
-    check2("P4 streamed tool call", bool(sc) and sc[0]["name"] == "write_file" and bool(sa)
-           and {"path", "content"} <= set(sa), json.dumps(sa)[:100] if sa else "no parseable tool call")
+    names = {t["function"]["name"] for t in TOOLS}
+    check2("P4 streamed tool call", bool(sc) and sc[0]["name"] in names and sa is not None,
+           "%s %s" % (sc[0]["name"], json.dumps(sa)[:80]) if sc else "no tool call")
 
     if SRV["vision"]:
         r = chat("image", {"max_tokens": 300, "messages": [{"role": "user", "content": [
             {"type": "text", "text": "Read all the text in this image exactly, one line per label."},
             {"type": "image_url", "image_url": {"url": png_uri()}}]}]})
-        t = re.sub(r"\s+", "", (r["choices"][0]["message"].get("content") or "") if r else "").lower()
+        t = re.sub(r"\s+", "", visible(r["choices"][0]["message"]) if r else "").lower()
         found = [k for k in ("b-12", "6.0", "w12x26") if k in t]
         check2("P5 reads the PNG", len(found) == 3, "found %s" % found)
     else:
@@ -297,9 +348,9 @@ if SRV:
              "A simply supported beam spans 6.0 m and carries a uniform load of 12 kN/m. "
              "What is the maximum bending moment in kN*m? Reply with the number only."}]})
     msg = r["choices"][0]["message"] if r else {}
-    nums = re.findall(r"-?\d+(?:\.\d+)?", (msg.get("content") or "").replace(",", ""))
-    S2["math"] = {"reply": (msg.get("content") or "")[:100], "reasoning_chars": len(msg.get("reasoning_content") or "")}
-    check2("P10 beam moment = 54", bool(nums) and abs(float(nums[-1]) - 54) < 1e-6, repr((msg.get("content") or "")[:40]))
+    nums = re.findall(r"-?\d+(?:\.\d+)?", visible(msg).replace(",", ""))
+    S2["math"] = {"reply": visible(msg)[:100], "reasoning_chars": len(msg.get("reasoning_content") or "")}
+    check2("P10 beam moment = 54", bool(nums) and abs(float(nums[-1]) - 54) < 1e-6, repr(visible(msg)[:40]))
 
 S2["vram_mib_end"] = [x[3] for x in gpus()]
 S2["finished_utc"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
@@ -307,7 +358,7 @@ with open(os.path.join(PLE_DIR, "s2_server_test.json"), "w") as fh:
     json.dump(S2, fh, indent=1)
 print("-" * 70)
 print("passed %d of %d | VRAM used now %s MiB" % (sum(S2["checks"].values()), len(S2["checks"]), S2["vram_mib_end"]))
-print(json.dumps({k: S2.get(k) for k in ("server", "model_ids", "plain", "P6", "P7", "gen_tok_s", "parallel", "math")},
+print(json.dumps({k: S2.get(k) for k in ("model_ids", "plain", "tool_loop", "P6", "P7", "gen_tok_s", "parallel", "math")},
                  indent=1, default=str)[:3000])
 print("server %s at %s/v1, model name %s" % ("RUNNING" if SERVER["proc"] else "NOT running", URL, ALIAS))
 print("LAST LINE OF S2")

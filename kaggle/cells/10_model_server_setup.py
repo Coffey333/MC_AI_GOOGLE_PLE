@@ -18,8 +18,8 @@
 #   S1  two GPUs with >= 14.5 GiB each
 #   S2  llama-server at commit 1d88cb05 built or reused, both CUDA devices listed
 #   S3  the Gemma file's SHA-256 equals the pin
-#   S4  the mmproj file downloads; its SHA-256 is printed so the next
-#       version of this cell can pin it
+#   S4  the mmproj file downloads and its SHA-256 equals the pin (pinned Dec 11
+#       from the first download at revision c099eb48)
 # Possible, not a failure: the saved HLE build may not run on this image
 # (CUDA 13.0 now, 12.8 then); S1 then rebuilds.
 # =====================================================================
@@ -34,7 +34,7 @@ SERVER_BIN = os.path.join(LLAMA_HOME, "llama-server")
 MODEL = dict(key="gemma-4-26B-A4B", repo="unsloth/gemma-4-26B-A4B-it-GGUF",
              rev="c099eb48e663fd284577b04978a94ffccb261841", file="gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
              size=16947541728, sha256="f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f")
-MMPROJ = dict(repo=MODEL["repo"], rev=MODEL["rev"], file="mmproj-F16.gguf", sha256=None)
+MMPROJ = dict(repo=MODEL["repo"], rev=MODEL["rev"], file="mmproj-F16.gguf", sha256="418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f")
 os.makedirs(PLE_DIR, exist_ok=True)
 S1_LOG = {"started_utc": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "checks": {}}
 
@@ -259,7 +259,7 @@ MODEL_PATH, sha, rev = fetch(MODEL)
 check("S3 Gemma file SHA-256 equals the pin", MODEL_PATH is not None and sha == MODEL["sha256"])
 MMPROJ_PATH, msha, mrev = fetch(MMPROJ)
 S1_LOG.update(model_path=MODEL_PATH, mmproj_path=MMPROJ_PATH, mmproj_sha256=msha, mmproj_revision=mrev)
-check("S4 mmproj downloaded (pin this sha256 next version)", MMPROJ_PATH is not None, (msha or "")[:16])
+check("S4 mmproj SHA-256 equals the pin", MMPROJ_PATH is not None and msha == MMPROJ["sha256"], (msha or "")[:16])
 with open(os.path.join(PLE_DIR, "s1_setup.json"), "w") as fh:
     json.dump(S1_LOG, fh, indent=1)
 print("S1 done: %d of %d passed. Next: cell S2 (start the server and test it)." % (
