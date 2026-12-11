@@ -13,10 +13,13 @@ fi
 DEST="ple_runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/${LABEL}"
 WORK="$(mktemp -d)"
 # Pack the run folder; files over 40 MB are left out and listed, to stay under GitHub's 100 MB limit.
+# The downloaded task folders (run/tasks/: instructions, environment and graders under tests/) are never
+# packed: graders are not read or copied, and the task set can be fetched again from the gated dataset.
 mkdir -p "$WORK/pack"
 if [ -d "$RUN_DIR" ]; then
   find "$RUN_DIR" -type f -size +40M > "$WORK/pack/skipped_large_files.txt"
-  tar -czf "$WORK/pack/run.tar.gz" --exclude-from="$WORK/pack/skipped_large_files.txt" -C "$(dirname "$RUN_DIR")" "$(basename "$RUN_DIR")"
+  tar -czf "$WORK/pack/run.tar.gz" --exclude-from="$WORK/pack/skipped_large_files.txt" \
+    --exclude='*/run/tasks' --exclude='*/tests' -C "$(dirname "$RUN_DIR")" "$(basename "$RUN_DIR")"
 fi
 cp "$SUMMARY" "$WORK/pack/summary.json" 2>/dev/null || true
 for attempt in 1 2 3 4 5; do
