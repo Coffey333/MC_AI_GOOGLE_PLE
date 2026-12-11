@@ -1,5 +1,5 @@
 # =====================================================================
-# MC AI PLE | CELL S2: START THE MODEL SERVER AND TEST IT  (v1.1)
+# MC AI PLE | CELL S2: START THE MODEL SERVER AND TEST IT  (v1.2)
 # Run after S1 in the same GPU session (it uses S1's paths and helpers).
 # Starts llama-server on 127.0.0.1:8090 serving Gemma 4 26B A4B under the
 # name "gemma-4-26b" (OpenAI Chat Completions), leaves it running, and
@@ -14,6 +14,10 @@
 # and so treated working servers as failures. v1.1 confirms each start by
 # (a) the log line, (b) GPU memory in use while the server is up, and
 # (c) the server's own /props; and prints the log lines about GPU/errors.
+# v1.2 (Dec 11): the long-prompt tests P6/P7 allow 2000 answer tokens
+# (v1.1 allowed 100, which Gemma spent on thinking, so the answer was
+# empty); the stream reader also collects the thinking text and records
+# the first line the server sends, to see what arrives before the answer.
 #
 # PRE-REGISTERED PREDICTIONS (P1-P10 written Dec 10; P3/P4 revised Dec 11
 # after the AI Studio run showed Gemma creates the folder first):
@@ -151,13 +155,13 @@ def chat_stream(label, body, timeout=1800):
     body = dict(body, model=ALIAS, stream=True)
     req = urllib.request.Request(URL + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    t0, first, text, parts, timings = time.time(), None, [], {}, None
+    t0, first, text, parts, timings, think, first_line = time.time(), None, [], {}, None, [], None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             for raw in r:
-                if first is None:
-                    first = time.time() - t0
                 line = raw.decode(errors="replace").strip()
+                if first is None:
+                    first, first_line = time.time() - t0, line[:100]
                 if not line.startswith("data:") or line.endswith("[DONE]"):
                     continue
                 ev = json.loads(line[5:])
@@ -166,6 +170,8 @@ def chat_stream(label, body, timeout=1800):
                     d = ch.get("delta") or {}
                     if d.get("content"):
                         text.append(d["content"])
+                    if d.get("reasoning_content"):
+                        think.append(d["reasoning_content"])
                     for tc in d.get("tool_calls") or []:
                         p = parts.setdefault(tc.get("index", 0), {"name": "", "args": ""})
                         f = tc.get("function") or {}
@@ -176,7 +182,8 @@ def chat_stream(label, body, timeout=1800):
         print("    %s failed: %s" % (label, type(e).__name__))
         return None
     out = {"first_byte_s": round(first or 0, 2), "wall_s": round(time.time() - t0, 2), "text": "".join(text),
-           "calls": [parts[i] for i in sorted(parts)], "timings": timings}
+           "calls": [parts[i] for i in sorted(parts)], "timings": timings, "reasoning_chars": len("".join(think)),
+           "first_line": first_line}
     S2["calls"].append(dict(label=label, ok=True, **{k: out[k] for k in ("first_byte_s", "wall_s", "timings")}))
     return out
 
@@ -313,16 +320,18 @@ if SRV:
             check2("%s ~%dk-token prompt" % (label, target // 1000), False, "context too small")
             continue
         doc = haystack(target, "Section 99.1. The design wind speed for building K-7 is 115 mph (Risk Category II).")
-        s = chat_stream("long_%d" % target, {"max_tokens": 100, "cache_prompt": False, "messages": [{"role": "user", "content":
+        s = chat_stream("long_%d" % target, {"max_tokens": 2000, "cache_prompt": False, "messages": [{"role": "user", "content":
                         doc + "\n\nQuestion: What is the design wind speed for building K-7? Answer with the number and unit only."}]})
         tm = (s or {}).get("timings") or {}
         pps = tm.get("prompt_per_second") or 0
         S2[label] = {"prompt_tokens": tm.get("prompt_n"), "prefill_tok_s": round(pps, 1),
-                     "first_byte_s": (s or {}).get("first_byte_s"), "reply": ((s or {}).get("text") or "")[:100]}
+                     "prefill_s": round((tm.get("prompt_n") or 0) / pps, 1) if pps else None,
+                     "first_byte_s": (s or {}).get("first_byte_s"), "first_line": (s or {}).get("first_line"),
+                     "reasoning_chars": (s or {}).get("reasoning_chars"), "reply": ((s or {}).get("text") or "")[:100]}
         ok = bool(s) and "115" in s["text"] and (pps >= 400 if label == "P6" else s["first_byte_s"] <= 125)
         fb = (s or {}).get("first_byte_s")
-        check2("%s ~%dk-token prompt" % (label, target // 1000), ok, "%s tokens, prefill %.0f tok/s, first byte %s s" % (
-            tm.get("prompt_n"), pps, fb))
+        check2("%s ~%dk-token prompt" % (label, target // 1000), ok, "%s tokens, prefill %.0f tok/s (%s s), first byte %s s, reply %r" % (
+            tm.get("prompt_n"), pps, S2[label]["prefill_s"], fb, S2[label]["reply"][:30]))
 
     r = chat("gen_speed", {"max_tokens": 400, "messages": [{"role": "user", "content":
              "Write about 300 words describing how a simply supported steel beam is checked for bending."}]})
