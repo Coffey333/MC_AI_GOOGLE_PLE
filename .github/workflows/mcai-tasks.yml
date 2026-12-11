@@ -1,0 +1,95 @@
+# MC AI native perception on real PLE dev tasks, with no model calls. Uses the MC AI package rebuilt by a
+# mcai-native run (kept privately in MC-AI_BRAIN7) and Mark's evidence_fusion module.
+# Downloads only each task's instruction.md and environment/filesystem/ from the gated dataset: never tests/.
+# This repository is public, so this log shows counts only. Full per-file results go to
+# MC-AI_BRAIN7:mcai_ple/real_runs/<run id>/.
+name: mcai-tasks
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "comma-separated dev task ids, or checks"
+        default: checks
+      package_run:
+        description: "mcai-native run folder in MC-AI_BRAIN7/mcai_ple/runs holding the rebuilt package"
+        default: 48735366066-1
+
+permissions:
+  contents: read
+
+env:
+  TASKS_REVISION: 9ca4de831267dd81750f958c6c6c58df6407104b
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TASKS: ${{ inputs.tasks }}
+      PACKAGE_RUN: ${{ inputs.package_run }}
+    steps:
+      - name: Install Python 3.13.18 (Kaggle's standalone build) and the libraries
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv -q --python 3.13.18 "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" numpy==2.2.6 scipy==1.15.3 sympy mpmath PyMuPDF==1.26.7 \
+            openpyxl==3.1.5 defusedxml==0.7.1 ezdxf==1.4.4 ifcopenshell==0.8.5 plyfile==1.1.2 websockets==15.0.1 packaging huggingface_hub
+
+      - name: Fetch the rebuilt MC AI package from the private repository
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          case "$PACKAGE_RUN" in */*|*..*) echo "package_run must be a folder name"; exit 1;; esac
+          git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/brain7"
+          mkdir -p "$RUNNER_TEMP/pkg"
+          tar -xzf "$RUNNER_TEMP/brain7/mcai_ple/runs/$PACKAGE_RUN/work.tar.gz" -C "$RUNNER_TEMP/pkg"
+          ls "$RUNNER_TEMP/pkg/work/mcai_ple_architecture/mcai_core" | wc -l
+
+      - name: Download the tasks' instructions and files (never tests/)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          if [ "$TASKS" = "checks" ]; then
+            TASKS="data-hall-mep-routing,data-hall-mep-routing-offset,data-center-site-model,frame-extension-method,mv-conveyance-study,data-hall-device-takeoff,division-26-specifications,heat-rejection-life-cycle-cost,cooling-water-flush-plan,wind-diaphragm-shear,seismic-diaphragm-shear,roof-deck-design"
+          fi
+          echo "$TASKS" | tr ',' '\n' | grep -E '^[a-z0-9-]+$' > "$RUNNER_TEMP/task_ids.txt"
+          python - <<'EOF'
+          import os
+          from huggingface_hub import snapshot_download
+          ids = open(os.environ["RUNNER_TEMP"] + "/task_ids.txt").read().split()
+          allow = [p for t in ids for p in (f"tasks/{t}/instruction.md", f"tasks/{t}/environment/filesystem/**")]
+          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", revision=os.environ["TASKS_REVISION"],
+                            allow_patterns=allow, ignore_patterns=["tasks/*/tests/**"], token=os.environ["HF_TOKEN"],
+                            local_dir=os.environ["RUNNER_TEMP"] + "/data")
+          print("downloaded", len(ids), "tasks")
+          EOF
+          test ! -d "$RUNNER_TEMP/data/tasks/$(head -1 "$RUNNER_TEMP/task_ids.txt")/tests"
+          du -sh "$RUNNER_TEMP/data/tasks"
+
+      - name: MC AI reads every file (public log = counts only)
+        run: |
+          rc=0
+          python "$RUNNER_TEMP/brain7/mcai_ple/try_real_tasks.py" "$RUNNER_TEMP/pkg/work/mcai_ple_architecture" \
+            "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+          echo "RC=$rc" >> "$GITHUB_ENV"
+
+      - name: Save the full results privately
+        if: always()
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          DEST="mcai_ple/real_runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for attempt in 1 2 3 4 5; do
+            rm -rf "$RUNNER_TEMP/push"
+            git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/push" || { sleep 5; continue; }
+            cd "$RUNNER_TEMP/push"
+            git config user.name ple-runner; git config user.email ple-runner@users.noreply.github.com
+            mkdir -p "$DEST" && cp -r "$RUNNER_TEMP/out/." "$DEST/" 2>/dev/null || true
+            git add "$DEST" && git commit -q -m "mcai_ple: real-task perception run ${GITHUB_RUN_ID}" || true
+            if git push -q origin HEAD:main; then echo "saved privately to MC-AI_BRAIN7:$DEST"; break; fi
+            cd "$RUNNER_TEMP"; sleep $((attempt * 5))
+          done
+          exit "${RC:-0}"
