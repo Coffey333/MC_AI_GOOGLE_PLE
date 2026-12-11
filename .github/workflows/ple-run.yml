@@ -107,11 +107,16 @@ jobs:
       - name: Write the model key file (outside the entry)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN }}
         run: |
           umask 077
           : > "$RUNNER_TEMP/local.env"
           if [ -n "$GEMINI_API_KEY" ]; then echo "GEMINI_API_KEY=$GEMINI_API_KEY" >> "$RUNNER_TEMP/local.env"; fi
           echo "key file has $(wc -l < "$RUNNER_TEMP/local.env") entries"
+          for n in GEMINI_API_KEY HF_TOKEN RESULTS_TOKEN; do
+            if [ -n "${!n}" ]; then echo "secret $n: set"; else echo "secret $n: MISSING"; fi
+          done
 
       - name: Run (output kept off the public log)
         env:
@@ -124,12 +129,15 @@ jobs:
           if [ "$MODE" = "check" ]; then
             timeout --signal=INT 3600 uv run python -m kit check "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" > "$OUT/kit_check.log" 2>&1
             rc=$?
-            echo "kit check exit code $rc; last line: $(grep -E 'ready to submit|not ready|FAIL|PASS' "$OUT/kit_check.log" | tail -n 1 | cut -c1-160)"
+            echo "kit check exit code $rc"
+            echo "stages: $(grep -oE '^\[(PASS|FAIL|SKIP|WARN)\] [A-Za-z0-9_-]+' "$OUT/kit_check.log" | tr '\n' ' ')"
+            echo "verdict: $(grep -E '\(logs in ' "$OUT/kit_check.log" | tail -n 1 | sed 's/ (logs in .*//' | cut -c1-300)"
           else
             timeout --signal=INT 20400 uv run python eval/run.py "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" \
               --tasks "$TASK" --trials 1 --no-export --out "$OUT/run" > "$OUT/eval.log" 2>&1
             rc=$?
             echo "eval exit code $rc"
+            if [ "$rc" != 0 ]; then grep -E 'HF_TOKEN|huggingface_hub|TasksError|Docker|docker daemon|model proxy|API key' "$OUT/eval.log" | tail -n 3 | cut -c1-200; fi
           fi
           echo "minutes: $(( ($(date +%s) - start) / 60 ))"
           echo "RC=$rc" >> "$GITHUB_ENV"
