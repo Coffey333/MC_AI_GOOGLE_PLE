@@ -26,6 +26,9 @@ on:
       label:
         description: "short label for this run (letters, digits, -)"
         default: baseline
+      parallel:
+        description: "jobs at once (1 for a free-tier gemini key: every job shares its per-minute quota)"
+        default: "20"
 
 permissions:
   contents: read
@@ -57,7 +60,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: ${{ fromJSON(inputs.parallel || '20') }}
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.tasks) }}
     env:
