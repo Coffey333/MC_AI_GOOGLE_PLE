@@ -106,7 +106,7 @@ jobs:
               git -C "$RUNNER_TEMP/b7" sparse-checkout set "$SRC" mcai_ple/v4/mcaiple
               cp -r "$RUNNER_TEMP/b7/$SRC/." "$RUNNER_TEMP/entry/"
               rm -rf "$RUNNER_TEMP/entry/mcaiple" && cp -r "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/entry/mcaiple"
-              echo "private entry at commit $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD)"
+              echo "private entry at commit $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD), reader modules: $(ls "$RUNNER_TEMP/entry/mcaiple"/*.py | wc -l)"
               rm -rf "$RUNNER_TEMP/b7";;
             *..*|/*) echo "entry must be a folder inside this repository"; exit 1;;
             *) cp -r "$ENTRY/." "$RUNNER_TEMP/entry/";;
