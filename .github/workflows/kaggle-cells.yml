@@ -1,0 +1,45 @@
+# Runs Mark's Kaggle notebook cells (from the private Brain 7 repo) on Kaggle's Python and library versions,
+# to test them before they go into the notebook. Public log = the cells' own printout (counts only).
+name: kaggle-cells
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: "space-separated cell files under mcai_ple/kaggle_cells/"
+        default: "cell1_setup.py cell2_read.py"
+permissions:
+  contents: read
+jobs:
+  cells:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Python 3.13.16 with the library versions on Mark's Kaggle (Cell 0)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv --python 3.13.16 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" pip numpy==2.1.3 scipy==1.16.3 sympy==1.14.0 mpmath==1.3.0 \
+            openpyxl==3.1.5 defusedxml==0.7.1 lxml==6.1.3 websockets==15.0.1 packaging huggingface_hub==1.33.0
+      - name: Fetch the cell files (private repository)
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/cellsrc"
+          git -C "$RUNNER_TEMP/cellsrc" sparse-checkout set mcai_ple/kaggle_cells
+      - name: Run the cells in order, in one Python process, as a notebook would
+        env:
+          GITHUB_TOKEN2: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+          CELLS: ${{ inputs.cells }}
+        run: |
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/python" - <<'PY'
+          import os, traceback
+          ns = {"__name__": "__main__"}
+          for c in os.environ["CELLS"].split():
+              assert c.replace("_", "").replace(".", "").isalnum(), c
+              print(f"===== {c} =====", flush=True)
+              src = open(os.path.join(os.environ["RUNNER_TEMP"], "cellsrc/mcai_ple/kaggle_cells", c)).read()
+              exec(compile(src, c, "exec"), ns)
+          PY
