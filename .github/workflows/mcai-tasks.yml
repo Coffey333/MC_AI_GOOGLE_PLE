@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 env:
-  TASKS_REVISION: 9ca4de831267dd81750f958c6c6c58df6407104b
+  TASKS_REVISION: latest
 
 jobs:
   run:
@@ -64,9 +64,14 @@ jobs:
           python - <<'EOF'
           import os
           from huggingface_hub import snapshot_download
+          from huggingface_hub import HfApi
           ids = open(os.environ["RUNNER_TEMP"] + "/task_ids.txt").read().split()
+          rev = os.environ["TASKS_REVISION"]
+          if rev == "latest":  # the kit's eval/run.py also downloads the dataset's latest commit
+              rev = HfApi().dataset_info("google/physical-engineerings-last-exam", token=os.environ["HF_TOKEN"]).sha
+          print("dataset revision", rev)
           allow = [p for t in ids for p in (f"tasks/{t}/instruction.md", f"tasks/{t}/environment/filesystem/**")]
-          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", revision=os.environ["TASKS_REVISION"],
+          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", revision=rev,
                             allow_patterns=allow, ignore_patterns=["tasks/*/tests/**"], token=os.environ["HF_TOKEN"],
                             local_dir=os.environ["RUNNER_TEMP"] + "/data")
           print("downloaded", len(ids), "tasks")
