@@ -18,7 +18,7 @@ on:
         type: choice
         options: [check, run]
       entry:
-        description: "entry folder in this repository (. for the repository root)"
+        description: "entry folder in this repository (. for the repository root), or brain7:<folder> for the private MC AI entry"
         default: entries/baseline-custom-openai
       tasks:
         description: "comma-separated dev task ids, or a preset: checks, checks-judge, rubric, all"
@@ -94,11 +94,25 @@ jobs:
           echo "kit at $(git -C "$RUNNER_TEMP/kit" rev-parse HEAD)"
 
       - name: Stage the entry as its own git repository
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
         run: |
-          case "$ENTRY" in *..*|/*) echo "entry must be a folder inside this repository"; exit 1;; esac
           mkdir -p "$RUNNER_TEMP/entry"
-          cp -r "$ENTRY/." "$RUNNER_TEMP/entry/"
+          case "$ENTRY" in
+            brain7:*)
+              SRC="${ENTRY#brain7:}"
+              case "$SRC" in *..*|/*) echo "entry must be a folder inside the private repository"; exit 1;; esac
+              git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/b7"
+              git -C "$RUNNER_TEMP/b7" sparse-checkout set "$SRC" mcai_ple/v4/mcaiple
+              cp -r "$RUNNER_TEMP/b7/$SRC/." "$RUNNER_TEMP/entry/"
+              rm -rf "$RUNNER_TEMP/entry/mcaiple" && cp -r "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/entry/mcaiple"
+              echo "private entry at commit $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD)"
+              rm -rf "$RUNNER_TEMP/b7";;
+            *..*|/*) echo "entry must be a folder inside this repository"; exit 1;;
+            *) cp -r "$ENTRY/." "$RUNNER_TEMP/entry/";;
+          esac
           rm -rf "$RUNNER_TEMP/entry/.git" "$RUNNER_TEMP/entry/.github"
+          find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
           git -C "$RUNNER_TEMP/entry" init -q
           git -C "$RUNNER_TEMP/entry" add -A
           git -C "$RUNNER_TEMP/entry" -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "entry for run ${GITHUB_RUN_ID}"
