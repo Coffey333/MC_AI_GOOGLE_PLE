@@ -92,6 +92,11 @@ jobs:
             python "$RUNNER_TEMP/brain7/mcai_ple/entry_tests/test_pacer.py" "$RUNNER_TEMP/brain7/mcai_ple/entry" \
               > "$RUNNER_TEMP/out/test_pacer.txt" 2>&1 || rc=$?
             grep -c '^PASS' "$RUNNER_TEMP/out/test_pacer.txt"; grep -E '^FAIL|passed|failed|Error' "$RUNNER_TEMP/out/test_pacer.txt" | head -20
+            if [ -f "$RUNNER_TEMP/brain7/mcai_ple/entry_tests/test_v13.py" ]; then
+              python "$RUNNER_TEMP/brain7/mcai_ple/entry_tests/test_v13.py" "$RUNNER_TEMP/brain7/mcai_ple/entry" \
+                > "$RUNNER_TEMP/out/test_v13.txt" 2>&1 || rc=$?
+              grep -c '^PASS' "$RUNNER_TEMP/out/test_v13.txt"; grep -E '^FAIL|passed|failed|Error' "$RUNNER_TEMP/out/test_v13.txt" | head -20
+            fi
           elif [ "$ENGINE" = "sample3" ]; then
             case "$ROUND" in *[!0-9]*|"") echo "round must be a number"; exit 1;; esac
             G="$RUNNER_TEMP/brain7/mcai_ple/v5/gold"; KEYS="$G/clause_gold_v1.json"
