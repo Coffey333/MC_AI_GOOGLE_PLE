@@ -29,6 +29,9 @@ on:
       parallel:
         description: "jobs at once (1 for a free-tier gemini key: every job shares its per-minute quota)"
         default: "1"
+      mcai_env:
+        description: "dev only: MCAI_* settings added to the staged submission.yaml env, space-separated (e.g. MCAI_MODEL_FREE=1)"
+        default: ""
 
 permissions:
   contents: read
@@ -67,6 +70,7 @@ jobs:
       MODE: ${{ inputs.mode }}
       ENTRY: ${{ inputs.entry }}
       LABEL: ${{ inputs.label }}
+      MCAI_ENV: ${{ inputs.mcai_env }}
       TASK: ${{ matrix.task }}
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +118,14 @@ jobs:
             *..*|/*) echo "entry must be a folder inside this repository"; exit 1;;
             *) cp -r "$ENTRY/." "$RUNNER_TEMP/entry/";;
           esac
+          for kv in $MCAI_ENV; do  # dev-only settings; the submitted entry never carries them
+            case "$kv" in MCAI_[A-Z_]*=[0-9A-Za-z._-]*) ;; *) echo "mcai_env items must look like MCAI_NAME=value"; exit 1;; esac
+            k="${kv%%=*}"; v="${kv#*=}"
+            sed -i "/^  ${k}:/d" "$RUNNER_TEMP/entry/submission.yaml"
+            sed -i "s/^env:\$/env:\n  ${k}: \"${v}\"/" "$RUNNER_TEMP/entry/submission.yaml"
+            grep -q "^  ${k}: \"${v}\"" "$RUNNER_TEMP/entry/submission.yaml" || { echo "could not set ${k}"; exit 1; }
+            echo "dev setting ${k}=${v}"
+          done
           rm -rf "$RUNNER_TEMP/entry/.git" "$RUNNER_TEMP/entry/.github"
           find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
           git -C "$RUNNER_TEMP/entry" init -q
