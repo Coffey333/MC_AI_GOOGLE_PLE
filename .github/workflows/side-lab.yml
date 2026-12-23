@@ -176,7 +176,9 @@ jobs:
           rm -rf "$RUNNER_TEMP/entry/.git"; find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
           git -C "$RUNNER_TEMP/entry" init -q && git -C "$RUNNER_TEMP/entry" add -A
           git -C "$RUNNER_TEMP/entry" -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "side entry"
-          umask 077; : > "$RUNNER_TEMP/local.env"
+          # The kit wants a key for the entry's declared model. A dummy key: the model-free entry never calls the model,
+          # and any call that did happen would be refused, so nothing can be billed.
+          umask 077; echo "GEMINI_API_KEY=model-free-run-no-key" > "$RUNNER_TEMP/local.env"
           cd "$RUNNER_TEMP/kit"
           OUT="$RUNNER_TEMP/out/$TASK"; mkdir -p "$OUT"
           start=$(date +%s); rc=0
