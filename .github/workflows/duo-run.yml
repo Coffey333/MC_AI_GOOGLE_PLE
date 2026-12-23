@@ -1,0 +1,234 @@
+# Side project "MC AI Duo": MC AI as reader and checker with one Google-sponsored model as engineer, on PLE dev tasks.
+# Same rules as ple-run: this log is public and prints only scores, timings and token counts; everything else goes to the
+# private results repository. Two money stops per task: the harness's own limit (usd) and the proxy's cost guard
+# (usd * 1.15 + judge_usd), which refuses every further call.
+name: duo-run
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "comma-separated dev task ids, or a preset: checks, checks-judge, rubric, all"
+        required: true
+      model:
+        description: "google-cloud model the harness calls"
+        default: gemini-4-hydrogen
+        type: choice
+        options: [gemini-4-hydrogen, gemini-3.8-flash, gpt-oss-120b, gemma-4-26b]
+      judge:
+        description: "model that grades rubric tasks locally (the leaderboard uses claude-opus-5-5)"
+        default: gemini-3.8-flash
+        type: choice
+        options: [gemini-3.8-flash, gemini-4-hydrogen]
+      usd:
+        description: "the harness's limit per task, in dollars"
+        default: "0.35"
+      judge_usd:
+        description: "the judge's allowance per task, in dollars"
+        default: "0.15"
+      label:
+        description: "short label for this run (letters, digits, -)"
+        default: duo
+      entry:
+        description: "folder of the harness in the private repository"
+        default: mcai_ple/duo
+      parallel:
+        description: "jobs at once"
+        default: "4"
+      mcai_env:
+        description: "MCAI_* and REASONING_EFFORT settings, space-separated"
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  KIT_REPO: https://github.com/google-research/ple
+  KIT_COMMIT: 5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2
+  HARBOR_VERSION: "0.20.0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.plan.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          python3 .github/scripts/plan_tasks.py "$TASKS" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '1') }}
+      matrix:
+        task: ${{ fromJSON(needs.plan.outputs.tasks) }}
+    env:
+      ENTRY: brain7:${{ inputs.entry }}
+      LABEL: ${{ inputs.label }}
+      MCAI_ENV: ${{ inputs.mcai_env }}
+      MODEL: ${{ inputs.model }}
+      JUDGE: ${{ inputs.judge }}
+      USD: ${{ inputs.usd }}
+      JUDGE_USD: ${{ inputs.judge_usd }}
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Move Docker to the large disk and free space
+        run: |
+          sudo systemctl stop docker docker.socket
+          sudo mkdir -p /mnt/docker /etc/docker
+          if [ -s /etc/docker/daemon.json ]; then
+            sudo jq '. + {"data-root": "/mnt/docker"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
+          else
+            echo '{"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json.new >/dev/null
+          fi
+          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+          sudo systemctl start docker
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker info --format 'docker root: {{.DockerRootDir}}, CPUs: {{.NCPU}}, memory: {{.MemTotal}}'
+          df -h / /mnt | tail -n 2
+
+      - name: Install uv, Harbor and the PLE kit
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv tool install "harbor==${HARBOR_VERSION}" --with websockets
+          git clone -q "$KIT_REPO" "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" checkout -q "$KIT_COMMIT"
+          echo "kit at $(git -C "$RUNNER_TEMP/kit" rev-parse HEAD)"
+
+      - name: Stage the entry as its own git repository
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/entry"
+          case "$ENTRY" in
+            brain7:*)
+              SRC="${ENTRY#brain7:}"
+              case "$SRC" in *..*|/*) echo "entry must be a folder inside the private repository"; exit 1;; esac
+              git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/b7"
+              git -C "$RUNNER_TEMP/b7" sparse-checkout set "$SRC" mcai_ple/v4/mcaiple
+              cp -r "$RUNNER_TEMP/b7/$SRC/." "$RUNNER_TEMP/entry/"
+              rm -rf "$RUNNER_TEMP/entry/mcaiple" && cp -r "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/entry/mcaiple"
+              echo "private entry at commit $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD), reader modules: $(ls "$RUNNER_TEMP/entry/mcaiple"/*.py | wc -l)"
+              rm -rf "$RUNNER_TEMP/b7";;
+            *..*|/*) echo "entry must be a folder inside this repository"; exit 1;;
+            *) cp -r "$ENTRY/." "$RUNNER_TEMP/entry/";;
+          esac
+          case "$USD$JUDGE_USD" in *[!0-9.]*) echo "usd and judge_usd are numbers"; exit 1;; esac
+          for kv in $MCAI_ENV MCAI_MAX_USD=$USD; do
+            case "$kv" in MCAI_[A-Z_]*=[0-9A-Za-z._-]*|REASONING_EFFORT=[a-z]*) ;; *) echo "settings must look like MCAI_NAME=value"; exit 1;; esac
+            k="${kv%%=*}"; v="${kv#*=}"
+            sed -i "/^  ${k}:/d" "$RUNNER_TEMP/entry/submission.yaml"
+            sed -i "s/^env:\$/env:\n  ${k}: \"${v}\"/" "$RUNNER_TEMP/entry/submission.yaml"
+            grep -q "^  ${k}: \"${v}\"" "$RUNNER_TEMP/entry/submission.yaml" || { echo "could not set ${k}"; exit 1; }
+            echo "dev setting ${k}=${v}"
+          done
+          sed -i "s#^model_api:.*#model_api: google-cloud/${MODEL}#" "$RUNNER_TEMP/entry/submission.yaml"
+          rm -rf "$RUNNER_TEMP/entry/.git" "$RUNNER_TEMP/entry/.github"
+          find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
+          git -C "$RUNNER_TEMP/entry" init -q
+          git -C "$RUNNER_TEMP/entry" add -A
+          git -C "$RUNNER_TEMP/entry" -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "entry for run ${GITHUB_RUN_ID}"
+          grep -E '^(name|model_api):' "$RUNNER_TEMP/entry/submission.yaml"
+
+      - name: Start the settings file (outside the entry)
+        run: |
+          umask 077
+          printf 'JUDGE_MODEL=%s\n' "$JUDGE" > "$RUNNER_TEMP/local.env"
+
+      - name: Read the Google Cloud names from the private repository
+        id: names
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          curl -sf -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/Coffey333/MC-AI_BRAIN7/contents/mcai_ple/google_cloud.json" > "$RUNNER_TEMP/gc.json"
+          for k in project provider service_account; do
+            v=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$RUNNER_TEMP/gc.json" "$k")
+            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Sign in to Google Cloud without a key file
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          project_id: ${{ steps.names.outputs.project }}
+          workload_identity_provider: ${{ steps.names.outputs.provider }}
+          service_account: ${{ steps.names.outputs.service_account }}
+          export_environment_variables: false
+
+      - name: Start the kit's model proxy with only the chosen models and the cost guard
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+          VERTEXAI_PROJECT: ${{ steps.names.outputs.project }}
+        run: |
+          umask 077
+          P="$RUNNER_TEMP/proxy"; cp -r "$RUNNER_TEMP/kit/kit/model_proxy" "$P"; cp .github/scripts/cost_guard.py "$P/"
+          GUARD_MAX_USD=$(python3 -c "import sys; print(round(float(sys.argv[1])*1.15+float(sys.argv[2]), 4))" "$USD" "$JUDGE_USD")
+          export GUARD_MAX_USD GUARD_FILE="$RUNNER_TEMP/spend.json"; echo "this job may spend at most \$$GUARD_MAX_USD"
+          python3 - "$P/config.yaml" <<'EOF'
+          import sys
+          import os
+          text = open(sys.argv[1]).read()
+          want = {os.environ["MODEL"], os.environ["JUDGE"]}
+          keep = [l for l in text.split("\n") if "- {model_name:" not in l or any("{model_name: %s," % m in l for m in want)]
+          models = [l for l in keep if "- {model_name:" in l]
+          assert len(models) == len(want), models
+          text = "\n".join(keep)
+          old = "callbacks: [effort_default.instance, judge_fallback.instance]"
+          assert old in text
+          open(sys.argv[1], "w").write(text.replace(old, "callbacks: [effort_default.instance, judge_fallback.instance, cost_guard.instance]"))
+          EOF
+          MODEL_PROXY_KEY="sk-$(openssl rand -hex 24)"; echo "::add-mask::$MODEL_PROXY_KEY"; export MODEL_PROXY_KEY
+          (cd "$P" && nohup uv run --no-project --python 3.11 --with 'litellm[proxy,google]==1.90.0' litellm \
+            --config "$P/config.yaml" --host 0.0.0.0 --port 4000 > "$RUNNER_TEMP/proxy.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:4000/health/liveliness >/dev/null && break; sleep 3; done
+          echo "models the proxy serves: $(curl -sf -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/v1/models | jq -c '[.data[].id]')"
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\n' "$MODEL_PROXY_KEY" >> "$RUNNER_TEMP/local.env"
+
+      - name: Run (output kept off the public log)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/kit"
+          OUT="$RUNNER_TEMP/out/$TASK"
+          mkdir -p "$OUT"
+          start=$(date +%s)
+            if [ -z "$HF_TOKEN" ]; then echo "HF_TOKEN secret is missing: the gated task set cannot be downloaded"; exit 1; fi
+            rc=0
+            timeout --signal=INT 20400 uv run python eval/run.py "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" \
+              --tasks "$TASK" --trials 1 --no-export --out "$OUT/run" > "$OUT/eval.log" 2>&1 || rc=$?
+            echo "eval exit code $rc"
+            if [ "$rc" != 0 ]; then grep -E 'HF_TOKEN|huggingface_hub|TasksError|Docker|docker daemon|model proxy|API key|No space' "$OUT/eval.log" | tail -n 3 | cut -c1-200; fi
+          echo "minutes: $(( ($(date +%s) - start) / 60 ))"
+          echo "RC=$rc" >> "$GITHUB_ENV"
+          exit "$rc"
+
+      - name: Public summary (scores only)
+        if: always()
+        run: |
+          python3 .github/scripts/summarize.py "$RUNNER_TEMP/out/$TASK/run" "$RUNNER_TEMP/out/$TASK/summary.json" || true
+          cp "$RUNNER_TEMP/spend.json" "$RUNNER_TEMP/out/$TASK/spend.json" 2>/dev/null || true
+          echo "SPEND $TASK $(cat "$RUNNER_TEMP/spend.json" 2>/dev/null || echo none)"
+          cp "$RUNNER_TEMP/proxy.log" "$RUNNER_TEMP/out/$TASK/proxy.log" 2>/dev/null || true
+          df -h / /mnt | tail -n 2
+
+      - name: Save full results privately
+        if: always()
+        env:
+          RESULTS_TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          SAFE_LABEL="$(printf '%s' "$LABEL" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)"
+          bash .github/scripts/save_results.sh "$RUNNER_TEMP/out/$TASK" "$RUNNER_TEMP/out/$TASK/summary.json" "${SAFE_LABEL:-run}/${TASK}"
