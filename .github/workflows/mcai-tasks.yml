@@ -53,7 +53,7 @@ jobs:
           case "$PACKAGE_RUN" in */*|*..*) echo "package_run must be a folder name"; exit 1;; esac
           git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/brain7"
           mkdir -p "$RUNNER_TEMP/pkg"
-          case "$ENGINE" in v4|v5|survey5|grade5|gold5|relabel5|pacetest|sample3|context3|relabel3|diff4|codebook|gap5|facts5) exit 0;; esac
+          case "$ENGINE" in v4|v5|survey5|grade5|gold5|relabel5|pacetest|sample3|context3|relabel3|diff4|codebook|gap5|facts5|trace5) exit 0;; esac
           tar -xzf "$RUNNER_TEMP/brain7/mcai_ple/runs/$PACKAGE_RUN/work.tar.gz" -C "$RUNNER_TEMP/pkg"
           ls "$RUNNER_TEMP/pkg/work/mcai_ple_architecture/mcai_core" | wc -l
 
@@ -129,6 +129,8 @@ jobs:
             python "$RUNNER_TEMP/brain7/mcai_ple/v5/gap_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "facts5" ]; then
             FRESH="fresh-$ROUND" python "$RUNNER_TEMP/brain7/mcai_ple/v5/facts/facts_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+          elif [ "$ENGINE" = "trace5" ]; then
+            python "$RUNNER_TEMP/brain7/mcai_ple/v5/facts/trace_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "diff4" ]; then
             python "$RUNNER_TEMP/brain7/mcai_ple/v5/diff_v3_v4.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "relabel5" ]; then
