@@ -1,0 +1,213 @@
+# Side lab for MC AI's model-free PLE build (Claude Duet side build, Dec 2026). Separate from ple-run.yml and
+# mcai-tasks.yml so the AI Fam's runs are untouched. Everything comes from a BRANCH of the private repository
+# (default claude/project-thread-5m80pc) and every result goes back to that branch, never to main.
+#   mode=engine: downloads each task's instruction.md and environment/filesystem/ (never tests/) and runs one
+#                script from the branch on them. No model, no judge.
+#   mode=run:    the kit's eval/run.py on an entry folder of the branch. No model key is given to the entry and no
+#                judge is configured, so only `checks` tasks are scored and nothing is billed to anyone.
+# This repository is public, so this log shows scores and counts only. Task data goes only to the private repo.
+name: side-lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "engine or run"
+        default: run
+        type: choice
+        options: [engine, run]
+      branch:
+        description: "branch of the private repository to take code from and save results to"
+        default: claude/project-thread-5m80pc
+      tasks:
+        description: "comma-separated dev task ids, or checks"
+        default: checks
+      script:
+        description: "mode=engine: script path inside the private repository branch"
+        default: side/engines/dump.py
+      entry:
+        description: "mode=run: entry folder inside the private repository branch"
+        default: side/entry
+      label:
+        description: "short label (letters, digits, -)"
+        default: side
+      mcai_env:
+        description: "mode=run, dev only: MCAI_* settings added to the staged submission.yaml env"
+        default: "MCAI_MODEL_FREE=1"
+      parallel:
+        description: "jobs at once"
+        default: "12"
+
+permissions:
+  contents: read
+
+env:
+  KIT_REPO: https://github.com/google-research/ple
+  KIT_COMMIT: 5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2
+  HARBOR_VERSION: "0.20.0"
+  PRIVATE_REPO: Coffey333/MC-AI_BRAIN7
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.plan.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TASKS: ${{ inputs.tasks }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          python3 .github/scripts/plan_tasks.py "$TASKS" > "$RUNNER_TEMP/p.txt"
+          if [ "$MODE" = "engine" ]; then
+            python3 - "$RUNNER_TEMP/p.txt" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, sys
+          t = json.loads(open(sys.argv[1]).read().split("=", 1)[1])
+          print("tasks=" + json.dumps([",".join(t)]))
+          EOF
+          else
+            cat "$RUNNER_TEMP/p.txt" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+  work:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '12') }}
+      matrix:
+        task: ${{ fromJSON(needs.plan.outputs.tasks) }}
+    env:
+      MODE: ${{ inputs.mode }}
+      BRANCH: ${{ inputs.branch }}
+      SCRIPT: ${{ inputs.script }}
+      ENTRY: ${{ inputs.entry }}
+      LABEL: ${{ inputs.label }}
+      MCAI_ENV: ${{ inputs.mcai_env }}
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the inputs
+        run: |
+          case "$BRANCH" in claude/*) ;; *) echo "branch must be a claude/ side branch"; exit 1;; esac
+          case "$BRANCH$SCRIPT$ENTRY" in *..*) echo "no .. in paths"; exit 1;; esac
+          case "$SCRIPT$ENTRY" in /*) echo "paths are relative to the private repository"; exit 1;; esac
+
+      - name: Fetch the side branch of the private repository
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          git clone -q --depth 1 --branch "$BRANCH" "https://x-access-token:${TOKEN}@github.com/${PRIVATE_REPO}.git" "$RUNNER_TEMP/b7"
+          echo "side branch at $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD)"
+
+      - name: Move Docker to the large disk (run mode)
+        if: inputs.mode == 'run'
+        run: |
+          sudo systemctl stop docker docker.socket
+          sudo mkdir -p /mnt/docker /etc/docker
+          if [ -s /etc/docker/daemon.json ]; then
+            sudo jq '. + {"data-root": "/mnt/docker"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
+          else
+            echo '{"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json.new >/dev/null
+          fi
+          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+          sudo systemctl start docker
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+
+      - name: Install uv (and Harbor and the kit in run mode, the libraries in engine mode)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          if [ "$MODE" = "run" ]; then
+            uv tool install "harbor==${HARBOR_VERSION}" --with websockets
+            git clone -q "$KIT_REPO" "$RUNNER_TEMP/kit"
+            git -C "$RUNNER_TEMP/kit" checkout -q "$KIT_COMMIT"
+          else
+            uv venv -q --python 3.13 "$RUNNER_TEMP/venv"
+            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+            uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" numpy==2.1.3 scipy==1.16.3 sympy==1.14.0 PyMuPDF==1.26.7 \
+              openpyxl==3.1.5 defusedxml==0.7.1 lxml==6.1.3 ezdxf==1.4.4 ifcopenshell==0.8.5 plyfile==1.1.2 python-docx==1.2.0 huggingface_hub
+          fi
+
+      - name: Engine (no model, no judge; public log = counts only)
+        if: inputs.mode == 'engine'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          echo "$TASK" | tr ',' '\n' | grep -E '^[a-z0-9-]+$' > "$RUNNER_TEMP/task_ids.txt"
+          python - <<'EOF'
+          import os
+          from huggingface_hub import snapshot_download, HfApi
+          ids = open(os.environ["RUNNER_TEMP"] + "/task_ids.txt").read().split()
+          rev = HfApi().dataset_info("google/physical-engineerings-last-exam", token=os.environ["HF_TOKEN"]).sha
+          allow = [p for t in ids for p in (f"tasks/{t}/instruction.md", f"tasks/{t}/environment/filesystem/**")]
+          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", revision=rev,
+                            allow_patterns=allow, ignore_patterns=["tasks/*/tests/**"], token=os.environ["HF_TOKEN"],
+                            local_dir=os.environ["RUNNER_TEMP"] + "/data")
+          print("dataset revision", rev, "tasks", len(ids))
+          EOF
+          for t in $(cat "$RUNNER_TEMP/task_ids.txt"); do test ! -d "$RUNNER_TEMP/data/tasks/$t/tests"; done
+          mkdir -p "$RUNNER_TEMP/out"
+          rc=0
+          python "$RUNNER_TEMP/b7/$SCRIPT" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") \
+            > "$RUNNER_TEMP/out/engine.log" 2>&1 || rc=$?
+          echo "engine exit code $rc; output files: $(find "$RUNNER_TEMP/out" -type f | wc -l)"
+
+      - name: Run the kit on the side entry (no model key, no judge)
+        if: inputs.mode == 'run'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/entry"
+          cp -r "$RUNNER_TEMP/b7/$ENTRY/." "$RUNNER_TEMP/entry/"
+          for kv in $MCAI_ENV; do
+            case "$kv" in MCAI_[A-Z_]*=[0-9A-Za-z._-]*) ;; *) echo "mcai_env items must look like MCAI_NAME=value"; exit 1;; esac
+            k="${kv%%=*}"; v="${kv#*=}"
+            sed -i "/^  ${k}:/d" "$RUNNER_TEMP/entry/submission.yaml"
+            sed -i "s/^env:\$/env:\n  ${k}: \"${v}\"/" "$RUNNER_TEMP/entry/submission.yaml"
+            grep -q "^  ${k}: \"${v}\"" "$RUNNER_TEMP/entry/submission.yaml" || { echo "could not set ${k}"; exit 1; }
+            echo "dev setting ${k}=${v}"
+          done
+          rm -rf "$RUNNER_TEMP/entry/.git"; find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
+          git -C "$RUNNER_TEMP/entry" init -q && git -C "$RUNNER_TEMP/entry" add -A
+          git -C "$RUNNER_TEMP/entry" -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "side entry"
+          umask 077; : > "$RUNNER_TEMP/local.env"
+          cd "$RUNNER_TEMP/kit"
+          OUT="$RUNNER_TEMP/out/$TASK"; mkdir -p "$OUT"
+          start=$(date +%s); rc=0
+          timeout --signal=INT 20400 uv run python eval/run.py "$RUNNER_TEMP/entry" --env-file "$RUNNER_TEMP/local.env" \
+            --tasks "$TASK" --trials 1 --no-export --out "$OUT/run" > "$OUT/eval.log" 2>&1 || rc=$?
+          echo "eval exit code $rc; minutes: $(( ($(date +%s) - start) / 60 ))"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/summarize.py" "$OUT/run" "$OUT/summary.json" || true
+
+      - name: Save results to the side branch (private)
+        if: always()
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          SAFE_LABEL="$(printf '%s' "$LABEL" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)"
+          if [ "$MODE" = "run" ]; then SUB="$TASK"; else SUB="engine"; fi
+          DEST="side/runs/${GITHUB_RUN_ID}-${SAFE_LABEL:-side}/${SUB}"
+          W="$(mktemp -d)"; mkdir -p "$W/pack"
+          if [ "$MODE" = "run" ] && [ -d "$RUNNER_TEMP/out/$TASK/run" ]; then
+            tar -czf "$W/pack/run.tar.gz" --exclude='*/run/tasks' --exclude='*/tests' --exclude='*/verifier' \
+              -C "$RUNNER_TEMP/out/$TASK" run
+            cp "$RUNNER_TEMP/out/$TASK/summary.json" "$W/pack/" 2>/dev/null || true
+          elif [ "$MODE" = "engine" ]; then
+            cp -r "$RUNNER_TEMP/out/." "$W/pack/" 2>/dev/null || true
+          fi
+          for attempt in 1 2 3 4 5 6; do
+            rm -rf "$W/repo"
+            git clone -q --depth 1 --branch "$BRANCH" "https://x-access-token:${TOKEN}@github.com/${PRIVATE_REPO}.git" "$W/repo" || { sleep 5; continue; }
+            mkdir -p "$W/repo/$DEST" && cp -r "$W/pack/." "$W/repo/$DEST/"
+            git -C "$W/repo" add "$DEST"
+            git -C "$W/repo" -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "side lab: $DEST" || true
+            if git -C "$W/repo" push -q origin "HEAD:$BRANCH"; then echo "saved privately to the side branch"; exit 0; fi
+            sleep $((attempt * 7))
+          done
+          echo "could not save results"
