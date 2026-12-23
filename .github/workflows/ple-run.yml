@@ -32,9 +32,15 @@ on:
       mcai_env:
         description: "dev only: MCAI_* settings added to the staged submission.yaml env, space-separated (e.g. MCAI_MODEL_FREE=1)"
         default: ""
+      vertex:
+        description: "1: call google-cloud/gemma-4-26b on Vertex AI (billed to the owner's project; Gemma is the only model reachable)"
+        default: "0"
+        type: choice
+        options: ["0", "1"]
 
 permissions:
   contents: read
+  id-token: write
 
 env:
   KIT_REPO: https://github.com/google-research/ple
@@ -71,6 +77,7 @@ jobs:
       ENTRY: ${{ inputs.entry }}
       LABEL: ${{ inputs.label }}
       MCAI_ENV: ${{ inputs.mcai_env }}
+      VERTEX: ${{ inputs.vertex }}
       TASK: ${{ matrix.task }}
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +133,9 @@ jobs:
             grep -q "^  ${k}: \"${v}\"" "$RUNNER_TEMP/entry/submission.yaml" || { echo "could not set ${k}"; exit 1; }
             echo "dev setting ${k}=${v}"
           done
+          if [ "$VERTEX" = "1" ]; then
+            sed -i 's#^model_api:.*#model_api: google-cloud/gemma-4-26b#' "$RUNNER_TEMP/entry/submission.yaml"
+          fi
           rm -rf "$RUNNER_TEMP/entry/.git" "$RUNNER_TEMP/entry/.github"
           find "$RUNNER_TEMP/entry" -name __pycache__ -prune -exec rm -rf {} +
           git -C "$RUNNER_TEMP/entry" init -q
@@ -146,6 +156,52 @@ jobs:
           for n in GEMINI_API_KEY HF_TOKEN RESULTS_TOKEN; do
             if [ -n "${!n}" ]; then echo "secret $n: set"; else echo "secret $n: MISSING"; fi
           done
+
+      - name: Read the Google Cloud names from the private repository
+        if: inputs.vertex == '1'
+        id: names
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          curl -sf -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/Coffey333/MC-AI_BRAIN7/contents/mcai_ple/google_cloud.json" > "$RUNNER_TEMP/gc.json"
+          for k in project provider service_account; do
+            v=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$RUNNER_TEMP/gc.json" "$k")
+            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Sign in to Google Cloud without a key file
+        if: inputs.vertex == '1'
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          project_id: ${{ steps.names.outputs.project }}
+          workload_identity_provider: ${{ steps.names.outputs.provider }}
+          service_account: ${{ steps.names.outputs.service_account }}
+          export_environment_variables: false
+
+      - name: Start the kit's model proxy with Gemma as its only model
+        if: inputs.vertex == '1'
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+          VERTEXAI_PROJECT: ${{ steps.names.outputs.project }}
+        run: |
+          umask 077
+          P="$RUNNER_TEMP/proxy"; cp -r "$RUNNER_TEMP/kit/kit/model_proxy" "$P"
+          python3 - "$P/config.yaml" <<'EOF'
+          import sys
+          lines = open(sys.argv[1]).read().split("\n")
+          keep = [l for l in lines if "- {model_name:" not in l or "{model_name: gemma-4-26b," in l]
+          models = [l for l in keep if "- {model_name:" in l]
+          assert len(models) == 1 and "gemma-4-26b-a4b-it-maas" in models[0], models
+          open(sys.argv[1], "w").write("\n".join(keep))
+          EOF
+          MODEL_PROXY_KEY="sk-$(openssl rand -hex 24)"; echo "::add-mask::$MODEL_PROXY_KEY"; export MODEL_PROXY_KEY
+          (cd "$P" && nohup uv run --no-project --python 3.11 --with 'litellm[proxy,google]==1.90.0' litellm \
+            --config "$P/config.yaml" --host 0.0.0.0 --port 4000 > "$RUNNER_TEMP/proxy.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:4000/health/liveliness >/dev/null && break; sleep 3; done
+          echo "models the proxy serves: $(curl -sf -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/v1/models | jq -c '[.data[].id]')"
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\n' "$MODEL_PROXY_KEY" >> "$RUNNER_TEMP/local.env"
 
       - name: Run (output kept off the public log)
         env:

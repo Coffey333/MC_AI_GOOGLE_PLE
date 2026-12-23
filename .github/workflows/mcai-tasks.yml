@@ -102,6 +102,11 @@ jobs:
                 > "$RUNNER_TEMP/out/test_layer_a.txt" 2>&1 || rc=$?
               grep -c '^PASS' "$RUNNER_TEMP/out/test_layer_a.txt"; grep -E '^FAIL|passed|failed|Error' "$RUNNER_TEMP/out/test_layer_a.txt" | head -20
             fi
+            if [ -f "$RUNNER_TEMP/brain7/mcai_ple/entry_tests/test_one_call.py" ]; then
+              python "$RUNNER_TEMP/brain7/mcai_ple/entry_tests/test_one_call.py" "$RUNNER_TEMP/brain7/mcai_ple/entry" \
+                > "$RUNNER_TEMP/out/test_one_call.txt" 2>&1 || rc=$?
+              grep -c '^PASS' "$RUNNER_TEMP/out/test_one_call.txt"; grep -E '^FAIL|passed|failed|Error' "$RUNNER_TEMP/out/test_one_call.txt" | head -20
+            fi
           elif [ "$ENGINE" = "sample3" ]; then
             case "$ROUND" in *[!0-9]*|"") echo "round must be a number"; exit 1;; esac
             G="$RUNNER_TEMP/brain7/mcai_ple/v5/gold"; KEYS="$G/clause_gold_v1.json"
