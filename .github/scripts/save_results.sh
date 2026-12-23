@@ -21,6 +21,12 @@ if [ -d "$RUN_DIR" ]; then
   tar -czf "$WORK/pack/run.tar.gz" --exclude-from="$WORK/pack/skipped_large_files.txt" \
     --exclude='*/run/tasks' --exclude='*/tests' -C "$(dirname "$RUN_DIR")" "$(basename "$RUN_DIR")"
 fi
+# Still too large for one file (the applications' own data in the exported folders): keep the work and the logs, leave that data out.
+if [ "$(stat -c %s "$WORK/pack/run.tar.gz" 2>/dev/null || echo 0)" -gt 95000000 ]; then
+  echo "the package was too large; the applications' data files were left out" | tee "$WORK/pack/left_out.txt"
+  tar -czf "$WORK/pack/run.tar.gz" --exclude-from="$WORK/pack/skipped_large_files.txt" \
+    --exclude='*/run/tasks' --exclude='*/tests' --exclude='*/app/tools/*' --exclude='*/.apps_data/*' -C "$(dirname "$RUN_DIR")" "$(basename "$RUN_DIR")"
+fi
 cp "$SUMMARY" "$WORK/pack/summary.json" 2>/dev/null || true
 for attempt in 1 2 3 4 5; do
   rm -rf "$WORK/repo"
