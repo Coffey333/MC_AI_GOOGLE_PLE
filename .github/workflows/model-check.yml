@@ -1,0 +1,63 @@
+# Side project "MC AI Duo": one short message to each listed Vertex AI model, to see which ones this project can call.
+# Paid, at most about a cent in all. Names are read from the private repository and masked in this public log.
+name: model-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "space-separated Vertex AI model ids"
+        default: "google/gemini-4-hydrogen google/gemini-3.8-flash openai/gpt-oss-120b-maas"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read the project's names from the private repository
+        id: names
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          curl -sf -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/Coffey333/MC-AI_BRAIN7/contents/mcai_ple/google_cloud.json" > "$RUNNER_TEMP/gc.json"
+          for k in project provider service_account; do
+            v=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$RUNNER_TEMP/gc.json" "$k")
+            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+      - name: Sign in to Google Cloud without a key file
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          project_id: ${{ steps.names.outputs.project }}
+          workload_identity_provider: ${{ steps.names.outputs.provider }}
+          service_account: ${{ steps.names.outputs.service_account }}
+          token_format: access_token
+          access_token_lifetime: 600s
+      - name: One short message to each model
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT: ${{ steps.names.outputs.project }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          for m in $MODELS; do
+            case "$m" in *[!A-Za-z0-9./_-]*) echo "bad model id"; exit 1;; esac
+            code=$(curl -s -m 120 -o "$RUNNER_TEMP/reply.json" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+              "https://aiplatform.googleapis.com/v1/projects/$PROJECT/locations/global/endpoints/openapi/chat/completions" \
+              -d "{\"model\": \"$m\", \"max_tokens\": 300, \"messages\": [{\"role\": \"user\", \"content\": \"Reply with exactly: ready.\"}]}")
+            python3 - "$RUNNER_TEMP/reply.json" "$m" "$code" <<'PY'
+          import json, sys
+          try:
+              d = json.load(open(sys.argv[1])); d = d[0] if isinstance(d, list) else d
+          except ValueError:
+              d = {}
+          if "choices" in d:
+              print(sys.argv[2], sys.argv[3], "reply:", str((d["choices"][0].get("message") or {}).get("content"))[:60], "| usage:", json.dumps(d.get("usage"))[:300])
+          else:
+              print(sys.argv[2], sys.argv[3], "error:", str((d.get("error") or {}).get("message"))[:300])
+          PY
+          done
