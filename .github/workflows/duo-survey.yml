@@ -1,0 +1,56 @@
+# Side project "MC AI Duo": what MC AI reads on the dev tasks, with no model and no grader (free). The log shows counts only;
+# the texts go to the private repository. Downloads each task's instruction.md and environment files, never tests/.
+name: duo-survey
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "comma-separated dev task ids, or a preset: checks, checks-judge, rubric, all"
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TASKS: ${{ inputs.tasks }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python packages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q PyMuPDF==1.26.7 openpyxl==3.1.5 python-docx pdfplumber huggingface_hub
+      - name: Download the tasks' instructions and files (never tests/)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          python3 .github/scripts/plan_tasks.py "$TASKS" | sed 's/^tasks=//' | jq -r '.[]' > "$RUNNER_TEMP/ids.txt"
+          "$RUNNER_TEMP/venv/bin/python" - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          ids = open(os.environ["RUNNER_TEMP"] + "/ids.txt").read().split()
+          allow = [p for t in ids for p in (f"tasks/{t}/instruction.md", f"tasks/{t}/environment/filesystem/**", f"tasks/{t}/environment/files/**",
+                                            f"tasks/{t}/environment/tools/files/**")]
+          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", allow_patterns=allow,
+                            ignore_patterns=["tasks/*/tests/**"], token=os.environ["HF_TOKEN"], local_dir=os.environ["RUNNER_TEMP"] + "/data")
+          PY
+          echo "tasks: $(wc -l < "$RUNNER_TEMP/ids.txt")"
+      - name: Read them with MC AI and save the result privately
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          git clone -q --depth 1 "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/b7"
+          mkdir -p "$RUNNER_TEMP/b7/mcai_ple/duo" && cp -rn "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/b7/mcai_ple/duo/mcaiple"
+          "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/b7/mcai_ple/duo_tests/survey.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/ids.txt")
+          rm -rf "$RUNNER_TEMP/b7/mcai_ple/duo/mcaiple"
+          DEST="mcai_ple/real_runs/${GITHUB_RUN_ID}-duosurvey"
+          for i in 1 2 3 4; do
+            cd "$RUNNER_TEMP/b7" && git pull -q --rebase || true
+            mkdir -p "$DEST" && cp -r "$RUNNER_TEMP/out/." "$DEST/"
+            git add "$DEST" && git -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "duo survey ${GITHUB_RUN_ID}" || true
+            git push -q origin HEAD:main && echo "saved privately" && break; sleep $((i * 5))
+          done
