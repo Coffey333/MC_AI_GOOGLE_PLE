@@ -128,7 +128,7 @@ jobs:
           elif [ "$ENGINE" = "gap5" ]; then
             python "$RUNNER_TEMP/brain7/mcai_ple/v5/gap_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "facts5" ]; then
-            python "$RUNNER_TEMP/brain7/mcai_ple/v5/facts/facts_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
+            FRESH="fresh-$ROUND" python "$RUNNER_TEMP/brain7/mcai_ple/v5/facts/facts_v5.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "diff4" ]; then
             python "$RUNNER_TEMP/brain7/mcai_ple/v5/diff_v3_v4.py" "$RUNNER_TEMP/data" "$RUNNER_TEMP/out" $(cat "$RUNNER_TEMP/task_ids.txt") || rc=$?
           elif [ "$ENGINE" = "relabel5" ]; then
