@@ -1,0 +1,55 @@
+# Side project "MC AI Duo": grades files that already exist (no model call, no cost), to learn which part of a package earns
+# or loses points. Only `checks` tasks (no judge). The folder in the private repository holds a harness and an artifacts/
+# folder; nothing graded here is ever submitted. The public log shows the score only.
+name: duo-regrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      folders:
+        description: "space-separated folders in the private repository, each with submission.yaml, serve.py and artifacts/"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  KIT_REPO: https://github.com/google-research/ple
+  KIT_COMMIT: 5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FOLDERS: ${{ inputs.folders }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv, Harbor and the PLE kit
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv tool install "harbor==0.20.0" --with websockets
+          git clone -q "$KIT_REPO" "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" checkout -q "$KIT_COMMIT"
+      - name: Grade each folder
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/b7"
+          printf 'MODEL_PROXY_URL=http://localhost:9\nMODEL_PROXY_KEY=none\n' > "$RUNNER_TEMP/local.env"
+          cd "$RUNNER_TEMP/kit"
+          for f in $FOLDERS; do
+            case "$f" in *..*|/*) echo "bad folder"; exit 1;; esac
+            git -C "$RUNNER_TEMP/b7" sparse-checkout add "$f"
+            E="$RUNNER_TEMP/e/$(basename "$f")"; mkdir -p "$E"; cp -r "$RUNNER_TEMP/b7/$f/." "$E/"
+            git -C "$E" init -q; git -C "$E" add -A; git -C "$E" -c user.name=x -c user.email=x@x commit -q -m x
+            TASKS=$(cd "$E/artifacts" && ls -d */ | tr -d / | paste -sd, -)
+            rc=0
+            uv run python eval/run.py --artifacts "$E" --tasks "$TASKS" --env-file "$RUNNER_TEMP/local.env" --out "$RUNNER_TEMP/out/$(basename "$f")" > "$RUNNER_TEMP/log.txt" 2>&1 || rc=$?
+            echo "FOLDER $(basename "$f") exit $rc"
+            python3 "$GITHUB_WORKSPACE/.github/scripts/summarize.py" "$RUNNER_TEMP/out/$(basename "$f")" "$RUNNER_TEMP/s.json" || true
+            if [ "$rc" != 0 ]; then grep -vE '/filesystem|instruction' "$RUNNER_TEMP/log.txt" | tail -n 4 | cut -c1-220; fi
+          done
