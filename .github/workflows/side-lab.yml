@@ -198,6 +198,9 @@ jobs:
             tar -czf "$W/pack/run.tar.gz" --exclude='*/run/tasks' --exclude='*/tests' --exclude='*/verifier' \
               -C "$RUNNER_TEMP/out/$TASK" run
             cp "$RUNNER_TEMP/out/$TASK/summary.json" "$W/pack/" 2>/dev/null || true
+          fi
+          if [ "$MODE" = "run" ]; then
+            cp "$RUNNER_TEMP/out/$TASK/eval.log" "$W/pack/" 2>/dev/null || true
           elif [ "$MODE" = "engine" ]; then
             cp -r "$RUNNER_TEMP/out/." "$W/pack/" 2>/dev/null || true
           fi
