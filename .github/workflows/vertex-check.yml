@@ -1,0 +1,80 @@
+# Checks the Google Cloud sign-in made by setup/google_cloud_setup.sh.
+#   signin    free: signs in without a key file and reads the model's public description; no model is called
+#   one-call  paid (a fraction of a cent): one short message to Gemma 4 26B on Vertex AI, at most 200 output tokens
+# The project's names are read from the private repository and masked in this public log.
+name: vertex-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "signin (free) or one-call (paid, a fraction of a cent)"
+        default: signin
+        type: choice
+        options: [signin, one-call]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read the project's names from the private repository
+        id: names
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          curl -sf -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/Coffey333/MC-AI_BRAIN7/contents/mcai_ple/google_cloud.json" > "$RUNNER_TEMP/gc.json"
+          for k in project provider service_account; do
+            v=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$RUNNER_TEMP/gc.json" "$k")
+            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+      - name: Sign in to Google Cloud without a key file
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          project_id: ${{ steps.names.outputs.project }}
+          workload_identity_provider: ${{ steps.names.outputs.provider }}
+          service_account: ${{ steps.names.outputs.service_account }}
+          token_format: access_token
+          access_token_lifetime: 600s
+      - name: Read the model's description (free)
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT: ${{ steps.names.outputs.project }}
+        run: |
+          echo "signed in: yes"
+          code=$(curl -s -o "$RUNNER_TEMP/model.json" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "x-goog-user-project: $PROJECT" \
+            "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemma-4-26b-a4b-it-maas")
+          echo "model description: HTTP $code"
+          python3 - "$RUNNER_TEMP/model.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print({k: d.get(k) for k in ("name", "versionId", "launchStage")} if "error" not in d else str(d["error"].get("message"))[:300])
+          EOF
+      - name: One short message to Gemma (paid)
+        if: inputs.mode == 'one-call'
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT: ${{ steps.names.outputs.project }}
+        run: |
+          code=$(curl -s -m 120 -o "$RUNNER_TEMP/reply.json" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            "https://aiplatform.googleapis.com/v1/projects/$PROJECT/locations/global/endpoints/openapi/chat/completions" \
+            -d '{"model": "google/gemma-4-26b-a4b-it-maas", "max_tokens": 200, "messages": [{"role": "user", "content": "Reply with exactly: MC AI is connected."}]}')
+          echo "Gemma: HTTP $code"
+          python3 - "$RUNNER_TEMP/reply.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          d = d[0] if isinstance(d, list) else d
+          if "choices" in d:
+              print("reply:", str(d["choices"][0]["message"].get("content"))[:200], "| finish:", d["choices"][0].get("finish_reason"))
+              u = d.get("usage") or {}
+              i, o = u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+              print("tokens in", i, "out", o, "| at most $%.6f at 0.15 / 0.60 per million" % ((i * 0.15 + o * 0.60) / 1e6))
+          else:
+              print("error:", str(d.get("error", d))[:600]); sys.exit(1)
+          EOF
