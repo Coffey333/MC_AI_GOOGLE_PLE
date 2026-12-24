@@ -40,8 +40,8 @@ jobs:
         env:
           TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
         run: |
-          mkdir "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q -b inputs
+          mkdir "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q -b "inputs-${TASKS%%,*}"
           for t in $(cat "$RUNNER_TEMP/ids.txt"); do tar -czf "$t.tar.gz" -C "$RUNNER_TEMP/data/tasks" "$t"; done
           find . -name '*.tar.gz' -size +95M -print -delete
           git add -A && git -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "dev task inputs (no tests)"
-          git push -q -f "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" inputs && echo "saved privately"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "inputs-${TASKS%%,*}" && echo "saved privately"
