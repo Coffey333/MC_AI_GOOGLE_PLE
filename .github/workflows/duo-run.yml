@@ -120,7 +120,8 @@ jobs:
               git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" "$RUNNER_TEMP/b7"
               git -C "$RUNNER_TEMP/b7" sparse-checkout set "$SRC" mcai_ple/v4/mcaiple
               cp -r "$RUNNER_TEMP/b7/$SRC/." "$RUNNER_TEMP/entry/"
-              rm -rf "$RUNNER_TEMP/entry/mcaiple" && cp -r "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/entry/mcaiple"
+              # an entry with its own reader package keeps it
+              [ -d "$RUNNER_TEMP/entry/mcaiple" ] || cp -r "$RUNNER_TEMP/b7/mcai_ple/v4/mcaiple" "$RUNNER_TEMP/entry/mcaiple"
               echo "private entry at commit $(git -C "$RUNNER_TEMP/b7" rev-parse --short HEAD), reader modules: $(ls "$RUNNER_TEMP/entry/mcaiple"/*.py | wc -l)"
               rm -rf "$RUNNER_TEMP/b7";;
             *..*|/*) echo "entry must be a folder inside this repository"; exit 1;;
