@@ -1,0 +1,47 @@
+# Copies the INPUT files of dev tasks (instruction and project documents, never tests/) to a branch of the private repository,
+# so that MC AI's readers can be built and tested on the originals. No model, no grader, no cost. The log shows counts only.
+name: side-inputs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "comma-separated dev task ids, or a preset: checks, checks-judge, rubric, all"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TASKS: ${{ inputs.tasks }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download instructions and documents (never tests/)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HF_API_KEY }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q huggingface_hub
+          python3 .github/scripts/plan_tasks.py "$TASKS" | sed 's/^tasks=//' | jq -r '.[]' > "$RUNNER_TEMP/ids.txt"
+          "$RUNNER_TEMP/venv/bin/python" - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          ids = open(os.environ["RUNNER_TEMP"] + "/ids.txt").read().split()
+          allow = [p for t in ids for p in (f"tasks/{t}/instruction.md", f"tasks/{t}/environment/filesystem/**", f"tasks/{t}/environment/files/**")]
+          snapshot_download("google/physical-engineerings-last-exam", repo_type="dataset", allow_patterns=allow,
+                            ignore_patterns=["tasks/*/tests/**"], token=os.environ["HF_TOKEN"], local_dir=os.environ["RUNNER_TEMP"] + "/data")
+          PY
+          find "$RUNNER_TEMP/data" -path '*/tests/*' | grep -q . && { echo "tests/ must not be here"; exit 1; } || true
+          echo "files: $(find "$RUNNER_TEMP/data/tasks" -type f | wc -l), size: $(du -sm "$RUNNER_TEMP/data/tasks" | cut -f1) MB"
+      - name: Save to the private repository, branch inputs
+        env:
+          TOKEN: ${{ secrets.RESULTS_TOKEN || secrets.GH_API_KEY }}
+        run: |
+          mkdir "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q -b inputs
+          for t in $(cat "$RUNNER_TEMP/ids.txt"); do tar -czf "$t.tar.gz" -C "$RUNNER_TEMP/data/tasks" "$t"; done
+          find . -name '*.tar.gz' -size +95M -print -delete
+          git add -A && git -c user.name=ple-runner -c user.email=ple-runner@users.noreply.github.com commit -q -m "dev task inputs (no tests)"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/Coffey333/MC-AI_BRAIN7.git" inputs && echo "saved privately"
